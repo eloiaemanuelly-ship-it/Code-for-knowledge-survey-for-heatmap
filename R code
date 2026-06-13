@@ -1,0 +1,215 @@
+install.packages
+library(tidyverse)
+library(janitor)
+install.packages("readxl")
+library(readxl)
+library(dplyr)
+
+# Definir o diretório de trabalho onde está o arquivo ou usar o caminho completo.
+dados <- read_excel("DADOS GERAIS.xlsx")
+
+# 3. Limpeza dos nomes das colunas (tira acentos, espaços e padroniza para minúsculo)
+dados_limpos <- dados %>% clean_names()
+
+# Bloco Completo de Tratamento de Dados
+dados_tratados <- dados_limpos %>%
+  mutate(
+    # 1. Tratamento do Peso e Altura (troca vírgula por ponto e converte pra número)
+    peso_kg = as.numeric(str_replace_all(peso_kg, ",", ".")),
+    altura_cm = as.numeric(str_replace_all(altura_cm, ",", ".")),
+    
+    # 2. Transforma altura em metros e calcula IMC
+    altura_m = ifelse(altura_cm > 3, altura_cm / 100, altura_cm), 
+    imc = peso_kg / (altura_m^2),
+    
+    # 3. Tratamento da Glicemia (tira o texto "mg/dL" se alguém tiver digitado e transforma em número)
+    glicemia_mg_d_l = as.numeric(str_extract(glicemia_mg_d_l, "[0-9]+")),
+    
+    # 4. Padronização da Pressão Arterial (troca x, espaços ou pontos por uma barra /)
+    pressao_mm_hg = str_replace_all(pressao_mm_hg, "[xX\\s\\.]+", "/")
+  ) %>%
+  # 5. Separação da Pressão em Sistólica e Diastólica
+  separate(pressao_mm_hg, into = c("pressao_sistolica", "pressao_diastolica"), sep = "/", convert = TRUE, fill = "right")
+
+# --- ÁREA DE PLOTAGEM DOS GRÁFICOS ---
+
+# PASSO 1: Preparar os dados para o Mapa de Calor
+dados_calor <- dados_tratados %>%
+  select(
+    antes_de_usar_remedio_por_conta_propria_busco_informacoes_com_amigos_familiares,
+    durante_o_uso_de_remedio_s_por_conta_propria_ao_sentir_reacao_do_medicamento_busco_informacoes_com_familiares_amigos,
+    tenho_intencao_de_tomar_remedio_por_conta_propria_porque_confio_na_opiniao_de_amigos_vizinhos_familiares,
+    uso_remedio_por_conta_propria_por_ser_recomendado_por_amigos_vizinhos_familiares,
+    eu_teria_intencao_de_parar_o_uso_do_remedio_receitado_pelo_medico_se_os_sintomas_melhorassem,
+    diminuo_a_dose_do_remedio_que_o_medico_ou_enfermeiro_receitou_quando_os_sintomas_melhoram,
+    aumento_a_dose_do_remedio_que_o_medico_ou_enfermeiro_receitou_quando_percebo_que_nao_estou_melhorando,
+    paro_de_usar_o_remedio_por_conta_propria_quando_me_sinto_melhor,
+    ja_reduzi_a_quantidade_de_dias_do_tratamento,
+    antes_de_usar_remedio_por_conta_propria_leio_as_informacoes_da_bula,
+    ao_tomar_remedio_por_conta_propria_eu_sei_olhar_na_bula_a_dose_correta,
+    antes_de_usar_remedio_por_conta_propria_sigo_receitas_anteriores,
+    uso_remedio_por_conta_propria_quando_nao_preciso_de_receita_na_farmacia,
+    uso_remedio_por_conta_propria_porque_tenho_remedios_guardados_em_casa,
+    uso_remedio_por_conta_propria_quando_nao_precisa_de_orientacao_oes_de_profissionais_de_saude,
+    uso_mais_de_um_remedio_por_conta_propria_ao_mesmo_tempo
+  ) %>%
+  pivot_longer(cols = everything(), names_to = "pergunta", values_to = "resposta") %>%
+  filter(resposta %in% c("Sim", "Não")) 
+
+# PASSO 2: Criar o "dados_resumo" calculando as porcentagens
+dados_resumo <- dados_calor %>%
+  group_by(pergunta, resposta) %>%
+  summarise(contagem = n(), .groups = 'drop') %>%
+  group_by(pergunta) %>%
+  mutate(proporcao = contagem / sum(contagem)) %>%
+  ungroup() %>%
+  mutate(
+    pergunta_limpa = str_replace_all(pergunta, "_", " "),
+    pergunta_limpa = str_to_sentence(pergunta_limpa),
+    pergunta_limpa = str_wrap(pergunta_limpa, width = 50)
+  )
+
+# PASSO 3: Plotar o Gráfico de Calor (agora ele vai encontrar o dados_resumo!)
+ggplot(dados_resumo, aes(x = resposta, y = pergunta_limpa, fill = proporcao)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = scales::percent(proporcao, accuracy = 0.1),
+                color = proporcao > 0.5),
+            family = "serif", fontface = "bold", size = 2.5, show.legend = FALSE) +
+  scale_color_manual(values = c("TRUE" = "white", "FALSE" = "black")) +
+  scale_fill_gradient(low = "#D1E8FF", high = "#004080", labels = scales::percent) +
+  theme_minimal() +
+  labs(
+    title = "Hábitos de Automedicação",
+    subtitle = "Frequência de respostas afirmativas e negativas por cenário",
+    x = "Resposta",
+    y = "Perguntas do Questionário",
+    fill = "Frequência"
+  ) +
+  theme(
+    text = element_text(family = "serif"),
+    plot.title = element_text(size = 14, face = "bold"),
+    plot.subtitle = element_text(size = 10),
+    axis.text.y = element_text(size = 6, color = "black"), 
+    axis.text.x = element_text(size = 10, face = "bold", color = "black"),
+    panel.grid = element_blank()
+  )
+
+# 1. Preparar os dados (Criando faixas etárias e o truque da pirâmide)
+dados_piramide <- dados_tratados %>%
+  # Remove dados vazios de sexo, glicemia e idade
+  filter(!is.na(sexo) & sexo != "" & !is.na(glicemia_mg_d_l) & !is.na(idade)) %>%
+  
+  # Cria as faixas etárias para formar os "degraus" da pirâmide
+  mutate(faixa_etaria = case_when(
+    idade < 40 ~ "Menos de 40 anos",
+    idade >= 40 & idade < 50 ~ "40 a 49 anos",
+    idade >= 50 & idade < 60 ~ "50 a 59 anos",
+    idade >= 60 ~ "60 anos ou mais"
+  )) %>%
+  
+  # Agrupa e calcula a média de glicemia
+  group_by(faixa_etaria, sexo) %>%
+  summarise(media_glicose = mean(glicemia_mg_d_l), .groups = 'drop') %>%
+  
+  # O TRUQUE: Transforma o valor masculino em negativo para a barra ir para a esquerda
+  mutate(valor_plot = ifelse(sexo == "Masculino", -media_glicose, media_glicose))
+
+# 2. Plotar o Gráfico de Pirâmide
+ggplot(dados_piramide, aes(x = faixa_etaria, y = valor_plot, fill = sexo)) +
+  # Desenha as barras
+  geom_col(width = 0.8, color = "white") +
+  
+  # Vira o gráfico de lado (deixa as faixas etárias no meio/vertical)
+  coord_flip() +
+  
+  # Adiciona os valores exatos da média na ponta de cada barra
+  geom_text(aes(y = valor_plot + ifelse(sexo == "Masculino", -15, 15), # Empurra o texto para fora da barra
+                label = round(media_glicose, 1)),
+            family = "serif", fontface = "bold", size = 4) +
+  
+  # Mantém as nossas cores (Tons de Azul)
+  scale_fill_manual(values = c("Feminino" = "#70B8FF", "Masculino" = "#004080")) +
+  
+  # Usa a função 'abs' (absoluto) para remover o sinal de negativo do eixo Masculino
+  scale_y_continuous(labels = abs, 
+                     limits = c(-max(dados_piramide$media_glicose)*1.3, 
+                                max(dados_piramide$media_glicose)*1.3)) +
+  
+  # Estética, fontes e títulos
+  theme_minimal() +
+  labs(
+    title = "",
+    subtitle = "",
+    x = "Faixa Etária",
+    y = "Média Glicêmica (mg/dL)",
+    fill = "Sexo:"
+  ) +
+  theme(
+    text = element_text(family = "serif"), # Fonte Times New Roman
+    plot.title = element_text(size = 15, face = "bold"),
+    axis.text.y = element_text(size = 12, face = "bold", color = "black"), # Deixa a idade em destaque
+    axis.text.x = element_text(size = 11, color = "black"),
+    legend.position = "bottom", # Joga a legenda para baixo para dar mais espaço às barras
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_blank() # Limpa as linhas do fundo
+  )
+
+# 1. Preparar os dados para o gráfico (Forçando formato de número)
+dados_pressao_grafico <- dados_tratados %>%
+  # PASSO NOVO: Força a transformação das duas colunas para números
+  mutate(
+    pressao_sistolica = as.numeric(pressao_sistolica),
+    pressao_diastolica = as.numeric(pressao_diastolica)
+  ) %>%
+  # Remove quem não tem os dados necessários
+  filter(!is.na(sexo) & !is.na(idade) & !is.na(pressao_sistolica) & !is.na(pressao_diastolica)) %>%
+  # Organiza Sistólica e Diastólica em uma única coluna para criar o gráfico comparativo
+  pivot_longer(cols = c(pressao_sistolica, pressao_diastolica), 
+               names_to = "tipo_pressao", 
+               values_to = "valor_mmhg") %>%
+  # Ajusta os nomes para aparecerem bonitos no gráfico
+  mutate(tipo_pressao = ifelse(tipo_pressao == "pressao_sistolica", "Sistólica (Máxima)", "Diastólica (Mínima)"))
+
+# 1. Preparar os dados para o gráfico (Transformando para formato longo)
+dados_pressao_grafico <- dados_tratados %>%
+  # Remove quem não tem os dados necessários
+  filter(!is.na(sexo) & !is.na(idade) & !is.na(pressao_sistolica) & !is.na(pressao_diastolica)) %>%
+  # Organiza Sistólica e Diastólica em uma única coluna para criar o gráfico comparativo
+  pivot_longer(cols = c(pressao_sistolica, pressao_diastolica), 
+               names_to = "tipo_pressao", 
+               values_to = "valor_mmhg") %>%
+  # Ajusta os nomes para aparecerem bonitos no gráfico
+  mutate(tipo_pressao = ifelse(tipo_pressao == "pressao_sistolica", "Sistólica (Máxima)", "Diastólica (Mínima)"))
+
+# 2. Plotar o Gráfico de Dispersão com Linha de Tendência
+ggplot(dados_pressao_grafico, aes(x = idade, y = valor_mmhg, color = sexo, fill = sexo)) +
+  # Adiciona os pontos com transparência (alpha) para não sobrecarregar visualmente
+  geom_point(alpha = 0.5, size = 2) +
+  
+  # Adiciona a linha de tendência suave (LOESS) com intervalo de confiança
+  geom_smooth(method = "loess", size = 1.2, alpha = 0.2) +
+  
+  # Divide o gráfico em dois quadros: Sistólica e Diastólica
+  facet_wrap(~tipo_pressao, scales = "free_y") +
+  
+  # Define as cores (Padrão: Tons de Azul)
+  scale_color_manual(values = c("Feminino" = "#70B8FF", "Masculino" = "#004080")) +
+  scale_fill_manual(values = c("Feminino" = "#70B8FF", "Masculino" = "#004080")) +
+  
+  # Estética e Títulos
+  theme_minimal() +
+  labs(
+    title = "Evolução da Pressão Arterial por Idade e Sexo",
+    subtitle = "Linhas representam a tendência média de aumento conforme o envelhecimento",
+    x = "Idade (anos)",
+    y = "Pressão Arterial (mmHg)",
+    color = "Sexo",
+    fill = "Sexo"
+  ) +
+  theme(
+    text = element_text(family = "serif"), # Times New Roman
+    plot.title = element_text(size = 16, face = "bold"),
+    strip.text = element_text(size = 12, face = "bold"), # Texto das facetas
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  )
